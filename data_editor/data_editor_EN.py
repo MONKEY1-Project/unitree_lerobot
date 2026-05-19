@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import (
     QWidget,
     QLabel,
     QPushButton,
+    QSpinBox,
     QGridLayout,
     QHBoxLayout,
     QVBoxLayout,
@@ -258,8 +259,9 @@ class DatasetPlayer(QWidget):
 
     CAM_LAYOUT = [0, 1, 2, 3]
     FILE_PATTERN = re.compile(r"^(\d+)_color_(\d+)\.jpg$", re.IGNORECASE)
+    DEPTH_PATTERN = re.compile(r"^(\d+)_depth_(\d+)\.png$", re.IGNORECASE)
 
-    def __init__(self, root_dir, interval_ms=100):
+    def __init__(self, root_dir, interval_ms=67):
         super().__init__()
         self.root_dir = root_dir
         self.interval_ms = interval_ms
@@ -386,6 +388,42 @@ class DatasetPlayer(QWidget):
         self.range_slider.sliderPressed.connect(self.on_slider_pressed)
         self.range_slider.sliderReleased.connect(self.on_slider_released)
 
+        spin_style = """
+            QSpinBox {
+                font-size: 14px;
+                padding: 4px 8px;
+                border: 1px solid #aaa;
+                border-radius: 5px;
+                min-width: 90px;
+            }
+        """
+        spin_label_style = "font-size: 14px; font-weight: bold; color: #333;"
+
+        self.start_frame_label = QLabel("Start frame:")
+        self.start_frame_label.setStyleSheet(spin_label_style)
+        self.range_start_spin = QSpinBox()
+        self.range_start_spin.setMinimum(0)
+        self.range_start_spin.setMaximum(0)
+        self.range_start_spin.setStyleSheet(spin_style)
+        self.range_start_spin.valueChanged.connect(self.on_spin_range_changed)
+
+        self.end_frame_label = QLabel("End frame:")
+        self.end_frame_label.setStyleSheet(spin_label_style)
+        self.range_end_spin = QSpinBox()
+        self.range_end_spin.setMinimum(0)
+        self.range_end_spin.setMaximum(0)
+        self.range_end_spin.setStyleSheet(spin_style)
+        self.range_end_spin.valueChanged.connect(self.on_spin_range_changed)
+
+        spin_layout = QHBoxLayout()
+        spin_layout.addStretch()
+        spin_layout.addWidget(self.start_frame_label)
+        spin_layout.addWidget(self.range_start_spin)
+        spin_layout.addSpacing(24)
+        spin_layout.addWidget(self.end_frame_label)
+        spin_layout.addWidget(self.range_end_spin)
+        spin_layout.addStretch()
+
         self.range_info_label = QLabel("No range selected")
         self.range_info_label.setAlignment(Qt.AlignCenter)
         self.range_info_label.setStyleSheet("""
@@ -412,6 +450,9 @@ class DatasetPlayer(QWidget):
         self.trim_btn = QPushButton("Trim Selected Range")
         self.trim_btn.clicked.connect(self.trim_selected_frames)
 
+        self.extract_btn = QPushButton("Extract Range as New Episode")
+        self.extract_btn.clicked.connect(self.extract_range_as_new_episode)
+
         self.delete_episode_btn = QPushButton("Delete Current Episode")
         self.delete_episode_btn.clicked.connect(self.delete_current_episode)
 
@@ -421,6 +462,7 @@ class DatasetPlayer(QWidget):
             self.play_selection_btn,
             self.reset_range_btn,
             self.trim_btn,
+            self.extract_btn,
             self.delete_episode_btn
         ]:
             btn.setStyleSheet("""
@@ -456,6 +498,23 @@ class DatasetPlayer(QWidget):
             }
         """)
 
+        self.extract_btn.setStyleSheet("""
+            QPushButton {
+                font-size: 15px;
+                font-weight: bold;
+                padding: 10px 18px;
+                border-radius: 8px;
+                background-color: #27ae60;
+                color: white;
+            }
+            QPushButton:hover:!disabled {
+                background-color: #1e8449;
+            }
+            QPushButton:disabled {
+                background-color: #999999;
+            }
+        """)
+
         self.delete_episode_btn.setStyleSheet("""
             QPushButton {
                 font-size: 15px;
@@ -480,6 +539,7 @@ class DatasetPlayer(QWidget):
         control_layout.addWidget(self.play_selection_btn)
         control_layout.addWidget(self.reset_range_btn)
         control_layout.addWidget(self.trim_btn)
+        control_layout.addWidget(self.extract_btn)
         control_layout.addWidget(self.delete_episode_btn)
         control_layout.addStretch()
 
@@ -490,6 +550,7 @@ class DatasetPlayer(QWidget):
         center_layout.addLayout(grid)
         center_layout.addSpacing(12)
         center_layout.addWidget(self.range_slider)
+        center_layout.addLayout(spin_layout)
         center_layout.addWidget(self.range_info_label)
         center_layout.addLayout(control_layout)
 
@@ -521,9 +582,11 @@ class DatasetPlayer(QWidget):
         self.range_slider.set_total_frames(0)
         self.range_info_label.setText(message)
         self.trim_btn.setEnabled(False)
+        self.extract_btn.setEnabled(False)
         self.delete_episode_btn.setEnabled(False)
         self.prev_btn.setEnabled(False)
         self.next_btn.setEnabled(False)
+        self._reset_spinboxes(0)
 
     def find_episodes(self):
         episode_dirs = []
@@ -578,7 +641,7 @@ class DatasetPlayer(QWidget):
             self,
             "Select Dataset Root Directory",
             self.root_dir if os.path.isdir(self.root_dir) else os.path.expanduser("~"),
-            QFileDialog.ShowDirsOnly | QFileDialog.DontResolveSymlinks
+            QFileDialog.ShowDirsOnly | QFileDialog.DontResolveSymlinks | QFileDialog.DontUseNativeDialog
         )
 
         if selected_dir:
@@ -609,6 +672,7 @@ class DatasetPlayer(QWidget):
 
     def on_range_changed(self, start, end):
         self.trim_btn.setEnabled(len(self.frame_keys) > 0 and end >= start)
+        self._sync_spins_from_slider(start, end)
         self.update_range_info()
 
     def on_slider_pressed(self):
@@ -629,6 +693,34 @@ class DatasetPlayer(QWidget):
             return
         self.current_frame_index = max(0, min(frame_index, len(self.frame_keys) - 1))
         self.show_frame(self.current_frame_index)
+
+    def _reset_spinboxes(self, max_frame):
+        self.range_start_spin.blockSignals(True)
+        self.range_end_spin.blockSignals(True)
+        self.range_start_spin.setMaximum(max_frame)
+        self.range_end_spin.setMaximum(max_frame)
+        self.range_start_spin.setValue(0)
+        self.range_end_spin.setValue(0)
+        self.range_start_spin.blockSignals(False)
+        self.range_end_spin.blockSignals(False)
+
+    def _sync_spins_from_slider(self, start, end):
+        self.range_start_spin.blockSignals(True)
+        self.range_end_spin.blockSignals(True)
+        self.range_start_spin.setValue(start)
+        self.range_end_spin.setValue(end)
+        self.range_start_spin.blockSignals(False)
+        self.range_end_spin.blockSignals(False)
+
+    def on_spin_range_changed(self):
+        if not self.frame_keys:
+            return
+        start = self.range_start_spin.value()
+        end = self.range_end_spin.value()
+        self.range_slider.sel_start = start
+        self.range_slider.sel_end = end
+        self.range_slider.rangeChanged.emit(*self.range_slider.get_selected_range())
+        self.range_slider.update()
 
     def toggle_play_pause(self):
         if not self.frame_keys:
@@ -718,11 +810,16 @@ class DatasetPlayer(QWidget):
             self.range_slider.set_total_frames(0)
             self.range_info_label.setText("No available frames")
             self.trim_btn.setEnabled(False)
+            self.extract_btn.setEnabled(False)
+            self._reset_spinboxes(0)
         else:
+            max_frame = len(self.frame_keys) - 1
             self.range_slider.set_total_frames(len(self.frame_keys))
             self.range_slider.reset_selection()
+            self._reset_spinboxes(max_frame)
             self.show_frame(self.current_frame_index)
             self.trim_btn.setEnabled(True)
+            self.extract_btn.setEnabled(True)
 
         self.delete_episode_btn.setEnabled(True)
         self.update_nav_buttons()
@@ -892,9 +989,55 @@ class DatasetPlayer(QWidget):
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to delete the current dataset:\n{str(e)}")
 
+    def _renumber_dir(self, directory, pattern, ext, prefix, delete_frame_set, new_id_map):
+        """Delete frames in delete_frame_set and rename survivors according to new_id_map."""
+        if not os.path.isdir(directory):
+            return
+
+        all_files = []
+        for filename in os.listdir(directory):
+            m = pattern.match(filename)
+            if not m:
+                continue
+            frame_id = int(m.group(1))
+            cam_id = int(m.group(2))
+            all_files.append((frame_id, cam_id, os.path.join(directory, filename)))
+
+        for frame_id, cam_id, path in all_files:
+            if frame_id in delete_frame_set and os.path.exists(path):
+                os.remove(path)
+
+        remaining = []
+        for filename in os.listdir(directory):
+            m = pattern.match(filename)
+            if not m:
+                continue
+            frame_id = int(m.group(1))
+            cam_id = int(m.group(2))
+            remaining.append((frame_id, cam_id, os.path.join(directory, filename)))
+
+        temp_records = []
+        grouped = defaultdict(list)
+        for frame_id, cam_id, path in remaining:
+            grouped[frame_id].append((cam_id, path))
+
+        for old_frame_id in sorted(grouped.keys()):
+            for cam_id, old_path in grouped[old_frame_id]:
+                temp_name = f"__tmp__{old_frame_id:06d}_{prefix}{cam_id}{ext}"
+                temp_path = os.path.join(directory, temp_name)
+                os.rename(old_path, temp_path)
+                temp_records.append((old_frame_id, cam_id, temp_path))
+
+        for old_frame_id, cam_id, temp_path in temp_records:
+            new_frame_id = new_id_map[old_frame_id]
+            new_path = os.path.join(directory, f"{new_frame_id:06d}_{prefix}{cam_id}{ext}")
+            os.rename(temp_path, new_path)
+
     def delete_and_renumber_frames(self, delete_frame_ids):
-        colors_dir = os.path.join(self.root_dir, self.current_episode_name, "colors")
-        json_path = os.path.join(self.root_dir, self.current_episode_name, "data.json")
+        episode_path = os.path.join(self.root_dir, self.current_episode_name)
+        colors_dir = os.path.join(episode_path, "colors")
+        depths_dir = os.path.join(episode_path, "depths")
+        json_path = os.path.join(episode_path, "data.json")
 
         if not os.path.isdir(colors_dir):
             raise RuntimeError(f"colors directory does not exist: {colors_dir}")
@@ -904,63 +1047,21 @@ class DatasetPlayer(QWidget):
 
         delete_frame_set = set(delete_frame_ids)
 
-        all_files = []
+        # Build new_id_map from surviving color frames (source of truth for frame numbering)
+        color_frame_ids = set()
         for filename in os.listdir(colors_dir):
-            match = self.FILE_PATTERN.match(filename)
-            if not match:
-                continue
+            m = self.FILE_PATTERN.match(filename)
+            if m:
+                color_frame_ids.add(int(m.group(1)))
 
-            frame_id = int(match.group(1))
-            cam_id = int(match.group(2))
-            old_path = os.path.join(colors_dir, filename)
-            all_files.append((frame_id, cam_id, old_path, filename))
-
-        if not all_files:
-            raise RuntimeError("No valid jpg frame files were found in the colors directory.")
-
-        for frame_id, cam_id, old_path, filename in all_files:
-            if frame_id in delete_frame_set and os.path.exists(old_path):
-                os.remove(old_path)
-
-        remaining = []
-        for filename in os.listdir(colors_dir):
-            match = self.FILE_PATTERN.match(filename)
-            if not match:
-                continue
-
-            frame_id = int(match.group(1))
-            cam_id = int(match.group(2))
-            old_path = os.path.join(colors_dir, filename)
-            remaining.append((frame_id, cam_id, old_path, filename))
-
-        if not remaining:
+        surviving_ids = sorted(color_frame_ids - delete_frame_set)
+        if not surviving_ids:
             raise RuntimeError("No image files remain after trimming.")
 
-        grouped = defaultdict(list)
-        for frame_id, cam_id, old_path, filename in remaining:
-            grouped[frame_id].append((cam_id, old_path, filename))
+        new_id_map = {old: new for new, old in enumerate(surviving_ids)}
 
-        old_frame_ids = sorted(grouped.keys())
-
-        new_id_map = {
-            old_frame_id: new_frame_id
-            for new_frame_id, old_frame_id in enumerate(old_frame_ids)
-        }
-
-        temp_records = []
-
-        for old_frame_id in old_frame_ids:
-            for cam_id, old_path, old_filename in grouped[old_frame_id]:
-                temp_name = f"__tmp__{old_frame_id:06d}_color_{cam_id}.jpg"
-                temp_path = os.path.join(colors_dir, temp_name)
-                os.rename(old_path, temp_path)
-                temp_records.append((old_frame_id, cam_id, temp_path))
-
-        for old_frame_id, cam_id, temp_path in temp_records:
-            new_frame_id = new_id_map[old_frame_id]
-            new_name = f"{new_frame_id:06d}_color_{cam_id}.jpg"
-            new_path = os.path.join(colors_dir, new_name)
-            os.rename(temp_path, new_path)
+        self._renumber_dir(colors_dir, self.FILE_PATTERN, ".jpg", "color_", delete_frame_set, new_id_map)
+        self._renumber_dir(depths_dir, self.DEPTH_PATTERN, ".png", "depth_", delete_frame_set, new_id_map)
 
         with open(json_path, "r", encoding="utf-8") as f:
             json_obj = json.load(f)
@@ -968,58 +1069,147 @@ class DatasetPlayer(QWidget):
         if "data" not in json_obj or not isinstance(json_obj["data"], list):
             raise RuntimeError("Invalid data.json format: missing data array.")
 
-        old_data_list = json_obj["data"]
         new_data_list = []
-
-        for item in old_data_list:
+        for item in json_obj["data"]:
             if not isinstance(item, dict):
                 continue
-
-            old_idx = item.get("idx", None)
-            if old_idx is None:
+            old_idx = item.get("idx")
+            if old_idx is None or old_idx in delete_frame_set or old_idx not in new_id_map:
                 continue
-
-            if old_idx in delete_frame_set:
-                continue
-
-            if old_idx in new_id_map:
-                new_idx = new_id_map[old_idx]
-                new_item = json.loads(json.dumps(item, ensure_ascii=False))
-                new_item["idx"] = new_idx
-
-                if isinstance(new_item.get("colors"), dict):
-                    new_colors = {}
-                    for color_key, color_path in new_item["colors"].items():
-                        new_colors[color_key] = f"colors/{new_idx:06d}_{color_key}.jpg"
-                    new_item["colors"] = new_colors
-
-                if isinstance(new_item.get("depths"), dict):
-                    new_depths = {}
-                    for depth_key, depth_path in new_item["depths"].items():
-                        new_depths[depth_key] = f"depths/{new_idx:06d}_{depth_key}.jpg"
-                    new_item["depths"] = new_depths
-
-                if isinstance(new_item.get("audios"), dict):
-                    new_audios = {}
-                    for audio_key, audio_path in new_item["audios"].items():
-                        new_audios[audio_key] = f"audios/audio_{new_idx:06d}_{audio_key}.npy"
-                    new_item["audios"] = new_audios
-
-                new_data_list.append(new_item)
+            new_idx = new_id_map[old_idx]
+            new_item = json.loads(json.dumps(item, ensure_ascii=False))
+            new_item["idx"] = new_idx
+            if isinstance(new_item.get("colors"), dict):
+                new_item["colors"] = {k: f"colors/{new_idx:06d}_{k}.jpg" for k in new_item["colors"]}
+            if isinstance(new_item.get("depths"), dict):
+                new_item["depths"] = {k: f"depths/{new_idx:06d}_{k}.png" for k in new_item["depths"]}
+            if isinstance(new_item.get("audios"), dict):
+                new_item["audios"] = {k: f"audios/audio_{new_idx:06d}_{k}.npy" for k in new_item["audios"]}
+            new_data_list.append(new_item)
 
         if not new_data_list:
             raise RuntimeError("No frame data remains in data.json after trimming.")
 
         json_obj["data"] = new_data_list
-
         with open(json_path, "w", encoding="utf-8") as f:
             json.dump(json_obj, f, ensure_ascii=False, indent=4)
 
+    def extract_range_as_new_episode(self):
+        if not self.frame_keys:
+            QMessageBox.warning(self, "Warning", "No frames in the current episode.")
+            return
+
+        start_idx, end_idx = self.range_slider.get_selected_range()
+
+        if start_idx == end_idx:
+            reply = QMessageBox.question(
+                self, "Single Frame Selected",
+                "Only 1 frame is selected. Extract it as a new episode anyway?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+            )
+            if reply != QMessageBox.Yes:
+                return
+
+        frame_count = end_idx - start_idx + 1
+
+        # Find next available sub-episode index
+        base_name = self.current_episode_name
+        sub_pattern = re.compile(rf"^{re.escape(base_name)}_s(\d+)$")
+        max_n = 0
+        for name in os.listdir(self.root_dir):
+            m = sub_pattern.match(name)
+            if m:
+                max_n = max(max_n, int(m.group(1)))
+        new_episode_name = f"{base_name}_s{max_n + 1}"
+
+        reply = QMessageBox.question(
+            self, "Confirm Extract",
+            (
+                f"Source episode: {self.current_episode_name}\n"
+                f"Frames to extract: {start_idx} ~ {end_idx}  ({frame_count} frames)\n"
+                f"New episode name: {new_episode_name}\n\n"
+                f"The original episode will remain untouched. Continue?"
+            ),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+        )
+        if reply != QMessageBox.Yes:
+            return
+
+        self.is_playing = False
+        self.update_play_button_text()
+
+        try:
+            self._do_extract(start_idx, end_idx, new_episode_name)
+            self.episodes = self.find_episodes()
+            QMessageBox.information(
+                self, "Done",
+                f"Extracted {frame_count} frames into new episode: {new_episode_name}"
+            )
+        except Exception as e:
+            QMessageBox.critical(self, "Error", f"Extraction failed:\n{str(e)}")
+
+    def _do_extract(self, start_idx, end_idx, new_episode_name):
+        src_path = os.path.join(self.root_dir, self.current_episode_name)
+        dst_path = os.path.join(self.root_dir, new_episode_name)
+
+        src_depths_dir = os.path.join(src_path, "depths")
+        src_json_path = os.path.join(src_path, "data.json")
+
+        dst_colors_dir = os.path.join(dst_path, "colors")
+        dst_depths_dir = os.path.join(dst_path, "depths")
+        dst_json_path = os.path.join(dst_path, "data.json")
+
+        os.makedirs(dst_colors_dir, exist_ok=True)
+        os.makedirs(dst_depths_dir, exist_ok=True)
+
+        selected_frame_ids = self.frame_keys[start_idx:end_idx + 1]
+        old_to_new = {old: new for new, old in enumerate(selected_frame_ids)}
+
+        # Build depth file lookup: frame_id -> {cam_id -> path}
+        depths_map = defaultdict(dict)
+        if os.path.isdir(src_depths_dir):
+            for filename in os.listdir(src_depths_dir):
+                m = self.DEPTH_PATTERN.match(filename)
+                if m:
+                    depths_map[int(m.group(1))][int(m.group(2))] = os.path.join(src_depths_dir, filename)
+
+        for new_idx, old_frame_id in enumerate(selected_frame_ids):
+            for cam_id, src_file in self.frames_map[old_frame_id].items():
+                if os.path.isfile(src_file):
+                    shutil.copy2(src_file, os.path.join(dst_colors_dir, f"{new_idx:06d}_color_{cam_id}.jpg"))
+            for cam_id, src_file in depths_map[old_frame_id].items():
+                if os.path.isfile(src_file):
+                    shutil.copy2(src_file, os.path.join(dst_depths_dir, f"{new_idx:06d}_depth_{cam_id}.png"))
+
+        with open(src_json_path, "r", encoding="utf-8") as f:
+            src_json = json.load(f)
+
+        new_data = []
+        for item in src_json.get("data", []):
+            if not isinstance(item, dict):
+                continue
+            old_idx = item.get("idx")
+            if old_idx not in old_to_new:
+                continue
+            new_idx = old_to_new[old_idx]
+            new_item = json.loads(json.dumps(item, ensure_ascii=False))
+            new_item["idx"] = new_idx
+            if isinstance(new_item.get("colors"), dict):
+                new_item["colors"] = {k: f"colors/{new_idx:06d}_{k}.jpg" for k in new_item["colors"]}
+            if isinstance(new_item.get("depths"), dict):
+                new_item["depths"] = {k: f"depths/{new_idx:06d}_{k}.png" for k in new_item["depths"]}
+            new_data.append(new_item)
+
+        dst_json = {**src_json, "data": new_data}
+        with open(dst_json_path, "w", encoding="utf-8") as f:
+            json.dump(dst_json, f, ensure_ascii=False, indent=4)
+
 
 def main():
+    args = sys.argv[1:]  # capture before QApplication strips Qt flags
     app = QApplication(sys.argv)
 
-    root_dir = ""
+    root_dir = args[0] if args else ""
 
     player = DatasetPlayer(root_dir=root_dir, interval_ms=100)
     player.show()

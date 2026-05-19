@@ -10,11 +10,25 @@ from lerobot.configs.policies import PreTrainedConfig
 from lerobot.policies.pretrained import PreTrainedPolicy
 from lerobot.processor import PolicyAction, PolicyProcessorPipeline
 
+# Must match DEPTH_CLIP_MM in convert_unitree_json_to_lerobot.py
+DEPTH_CLIP_MM: int = 1500
+
+
+def normalize_depth(depth_uint16: np.ndarray) -> np.ndarray:
+    """Convert a (H, W) uint16 depth map (mm) to a (H, W, 3) uint8 array.
+
+    Mirrors the training-time conversion so eval observations match the
+    distribution the model was trained on.
+    """
+    clipped = np.clip(depth_uint16, 0, DEPTH_CLIP_MM).astype(np.float32)
+    d_u8 = (clipped / DEPTH_CLIP_MM * 255).astype(np.uint8)
+    return np.stack([d_u8, d_u8, d_u8], axis=-1)
+
 
 import logging_mp
 
-logging_mp.basic_config(level=logging_mp.INFO)
-logger_mp = logging_mp.get_logger(__name__)
+logging_mp.basicConfig(level=logging_mp.INFO)
+logger_mp = logging_mp.getLogger(__name__)
 
 
 def extract_observation(step: dict):
@@ -131,6 +145,7 @@ class EvalRealConfig:
     visualization: bool = False
     send_real_robot: bool = False
     use_dataset: bool = False
+    use_depth: bool = False  # inject depth_cam_high into observations
 
     rename_map: dict[str, str] = field(default_factory=dict)
 

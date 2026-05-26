@@ -132,15 +132,25 @@ class JsonDataset:
             result.append(data_array)
         return np.array(result)
 
+    # Depth values beyond this (mm) are clipped before normalising to uint8.
+    DEPTH_CLIP_MM: int = 1500
+
+    def _load_depth_as_rgb(self, depth_path: str) -> np.ndarray:
+        """Load a uint16 depth PNG and return a (H, W, 3) uint8 array."""
+        depth = cv2.imread(depth_path, cv2.IMREAD_UNCHANGED)
+        if depth is None:
+            raise RuntimeError(f"Failed to read depth image: {depth_path}")
+        depth_clipped = np.clip(depth, 0, self.DEPTH_CLIP_MM).astype(np.float32)
+        depth_u8 = (depth_clipped / self.DEPTH_CLIP_MM * 255).astype(np.uint8)
+        return np.stack([depth_u8, depth_u8, depth_u8], axis=-1)
+
     def _parse_images(self, episode_path: str, episode_data) -> dict[str, list[np.ndarray]]:
-        """Load and stack images for a given camera key."""
+        """Load RGB and (optionally) depth images for each camera key."""
 
         images = defaultdict(list)
 
-        keys = episode_data["data"][0]["colors"].keys()
-        cameras = [key for key in keys if "depth" not in key]
-
-        for camera in cameras:
+        # --- RGB frames ---
+        for camera in episode_data["data"][0]["colors"].keys():
             image_key = self.camera_to_image_key.get(camera)
             if image_key is None:
                 continue
@@ -158,8 +168,24 @@ class JsonDataset:
                 if image is None:
                     raise RuntimeError(f"Failed to read image: {image_path}")
 
-                image_rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-                images[image_key].append(image_rgb)
+                images[image_key].append(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
+
+        # --- Depth frames ---
+        for depth_key in episode_data["data"][0].get("depths", {}).keys():
+            image_key = self.camera_to_image_key.get(depth_key)
+            if image_key is None:
+                continue
+
+            for sample_data in episode_data["data"]:
+                relative_path = sample_data["depths"].get(depth_key)
+                if not relative_path:
+                    continue
+
+                depth_path = os.path.join(episode_path, relative_path)
+                if not os.path.exists(depth_path):
+                    raise FileNotFoundError(f"Depth path does not exist: {depth_path}")
+
+                images[image_key].append(self._load_depth_as_rgb(depth_path))
 
         return images
 
@@ -214,6 +240,7 @@ def create_empty_dataset(
     has_velocity: bool = False,
     has_effort: bool = False,
     dataset_config: DatasetConfig = DEFAULT_DATASET_CONFIG,
+    image_shape: tuple[int, int] = (240, 424),
 ) -> LeRobotDataset:
     motors = ROBOT_CONFIGS[robot_type].motors
     cameras = ROBOT_CONFIGS[robot_type].cameras
@@ -253,10 +280,11 @@ def create_empty_dataset(
             ],
         }
 
+    h, w = image_shape
     for cam in cameras:
         features[f"observation.images.{cam}"] = {
             "dtype": mode,
-            "shape": (480, 640, 3),
+            "shape": (h, w, 3),
             "names": [
                 "height",
                 "width",
@@ -269,7 +297,7 @@ def create_empty_dataset(
 
     return LeRobotDataset.create(
         repo_id=repo_id,
-        fps=30,
+        fps=15,
         robot_type=robot_type,
         features=features,
         use_videos=dataset_config.use_videos,
@@ -284,6 +312,8 @@ def populate_dataset(
     dataset: LeRobotDataset,
     raw_dir: Path,
     robot_type: str,
+    *,
+    image_shape: tuple[int, int] = (240, 424),
 ) -> LeRobotDataset:
     json_dataset = JsonDataset(raw_dir, robot_type)
     for i in tqdm.tqdm(range(len(json_dataset))):
@@ -313,10 +343,23 @@ def populate_dataset(
     return dataset
 
 
+def _detect_image_shape(raw_dir: Path) -> tuple[int, int]:
+    """Read the first color image found to determine (height, width)."""
+    for task_path in sorted(glob.glob(os.path.join(raw_dir, "*"))):
+        for episode_path in sorted(glob.glob(os.path.join(task_path, "*"))):
+            color_dir = os.path.join(episode_path, "colors")
+            imgs = sorted(glob.glob(os.path.join(color_dir, "*.jpg")))
+            if imgs:
+                img = cv2.imread(imgs[0])
+                if img is not None:
+                    return img.shape[0], img.shape[1]
+    return (240, 424)
+
+
 def json_to_lerobot(
     raw_dir: Path,
     repo_id: str,
-    robot_type: str,  # e.g., Unitree_Z1_Single, Unitree_Z1_Dual, Unitree_G1_Dex1, Unitree_G1_Dex3, Unitree_G1_Brainco, Unitree_G1_Inspire
+    robot_type: str,  # e.g., Unitree_Z1_Single, Unitree_Z1_Dual, Unitree_G1_Dex1, Unitree_G1_Dex3, Unitree_G1_Brainco, Unitree_G1_Inspire, Unitree_G1_Inspire_Right
     *,
     push_to_hub: bool = False,
     mode: Literal["video", "image"] = "video",
@@ -325,6 +368,9 @@ def json_to_lerobot(
     if (HF_LEROBOT_HOME / repo_id).exists():
         shutil.rmtree(HF_LEROBOT_HOME / repo_id)
 
+    image_shape = _detect_image_shape(raw_dir)
+    print(f"==> Detected image shape: {image_shape}")
+
     dataset = create_empty_dataset(
         repo_id,
         robot_type=robot_type,
@@ -332,11 +378,13 @@ def json_to_lerobot(
         has_effort=False,
         has_velocity=False,
         dataset_config=dataset_config,
+        image_shape=image_shape,
     )
     dataset = populate_dataset(
         dataset,
         raw_dir,
         robot_type=robot_type,
+        image_shape=image_shape,
     )
 
     if push_to_hub:

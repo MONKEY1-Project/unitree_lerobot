@@ -35,6 +35,7 @@ from unitree_lerobot.eval_robot.make_robot import (
 )
 from unitree_lerobot.eval_robot.utils.utils import (
     cleanup_resources,
+    normalize_depth,
     predict_action,
     to_list,
     to_scalar,
@@ -113,6 +114,18 @@ def eval_policy(
                 observation, current_arm_q = process_images_and_observations(
                     tv_img_array, wrist_img_array, tv_img_shape, wrist_img_shape, is_binocular, has_wrist_cam, arm_ctrl
                 )
+                if cfg.use_depth:
+                    # TODO: replace with live depth from image client once depth
+                    # streaming is implemented in ImageClient / image_server.py.
+                    # Expected input: (H, W) uint16 numpy array in millimetres.
+                    # raw_depth_uint16 = <get from depth shared-memory array>
+                    # observation["observation.images.depth_cam_high"] = torch.from_numpy(
+                    #     normalize_depth(raw_depth_uint16)
+                    # )
+                    raise NotImplementedError(
+                        "Depth capture at eval time is not yet wired up. "
+                        "Implement depth streaming in ImageClient and replace this block."
+                    )
                 left_ee_state = right_ee_state = np.array([])
                 if cfg.ee:
                     with ee_shared_mem["lock"]:

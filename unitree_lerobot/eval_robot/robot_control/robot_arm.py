@@ -66,7 +66,7 @@ class DataBuffer:
 
 
 class G1_29_ArmController:
-    def __init__(self, motion_mode=False, simulation_mode=False):
+    def __init__(self, motion_mode=False, simulation_mode=False, network_interface=""):
         logger_mp.info("Initialize G1_29_ArmController...")
         self.q_target = np.zeros(14)
         self.tauff_target = np.zeros(14)
@@ -89,9 +89,9 @@ class G1_29_ArmController:
 
         # initialize lowcmd publisher and lowstate subscriber
         if self.simulation_mode:
-            ChannelFactoryInitialize(1)
+            ChannelFactoryInitialize(1, network_interface)
         else:
-            ChannelFactoryInitialize(0)
+            ChannelFactoryInitialize(0, network_interface)
 
         if self.motion_mode:
             self.lowcmd_publisher = ChannelPublisher(kTopicLowCommand_Motion, hg_LowCmd)
@@ -355,7 +355,7 @@ class G1_29_JointIndex(IntEnum):
 
 
 class G1_23_ArmController:
-    def __init__(self, motion_mode=False, simulation_mode=False):
+    def __init__(self, motion_mode=False, simulation_mode=False, network_interface=""):
         self.simulation_mode = simulation_mode
         self.motion_mode = motion_mode
 
@@ -380,9 +380,9 @@ class G1_23_ArmController:
 
         # initialize lowcmd publisher and lowstate subscriber
         if self.simulation_mode:
-            ChannelFactoryInitialize(1)
+            ChannelFactoryInitialize(1, network_interface)
         else:
-            ChannelFactoryInitialize(0)
+            ChannelFactoryInitialize(0, network_interface)
 
         if self.motion_mode:
             self.lowcmd_publisher = ChannelPublisher(kTopicLowCommand_Motion, hg_LowCmd)
@@ -638,7 +638,7 @@ class G1_23_JointIndex(IntEnum):
 
 
 class H1_2_ArmController:
-    def __init__(self, simulation_mode=False):
+    def __init__(self, simulation_mode=False, network_interface=""):
         self.simulation_mode = simulation_mode
 
         logger_mp.info("Initialize H1_2_ArmController...")
@@ -662,9 +662,9 @@ class H1_2_ArmController:
 
         # initialize lowcmd publisher and lowstate subscriber
         if self.simulation_mode:
-            ChannelFactoryInitialize(1)
+            ChannelFactoryInitialize(1, network_interface)
         else:
-            ChannelFactoryInitialize(0)
+            ChannelFactoryInitialize(0, network_interface)
         self.lowcmd_publisher = ChannelPublisher(kTopicLowCommand_Debug, hg_LowCmd)
         self.lowcmd_publisher.Init()
         self.lowstate_subscriber = ChannelSubscriber(kTopicLowState, hg_LowState)
@@ -916,7 +916,7 @@ class H1_2_JointIndex(IntEnum):
 
 
 class H1_ArmController:
-    def __init__(self, simulation_mode=False):
+    def __init__(self, simulation_mode=False, network_interface=""):
         self.simulation_mode = simulation_mode
 
         logger_mp.info("Initialize H1_ArmController...")
@@ -938,9 +938,9 @@ class H1_ArmController:
 
         # initialize lowcmd publisher and lowstate subscriber
         if self.simulation_mode:
-            ChannelFactoryInitialize(1)
+            ChannelFactoryInitialize(1, network_interface)
         else:
-            ChannelFactoryInitialize(0)
+            ChannelFactoryInitialize(0, network_interface)
         self.lowcmd_publisher = ChannelPublisher(kTopicLowCommand_Debug, go_LowCmd)
         self.lowcmd_publisher.Init()
         self.lowstate_subscriber = ChannelSubscriber(kTopicLowState, go_LowState)

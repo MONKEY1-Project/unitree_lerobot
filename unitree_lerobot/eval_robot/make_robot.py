@@ -31,7 +31,7 @@ logger_mp = logging_mp.getLogger(__name__)
 # Configuration for robot arms
 ARM_CONFIG = {
     "G1_29": {"controller": G1_29_ArmController, "ik_solver": G1_29_ArmIK, "dof": 14},
-    "G1_23": {"controller": G1_23_ArmController, "ik_solver": G1_23_ArmIK, "dof": 14},
+    "G1_23": {"controller": G1_23_ArmController, "ik_solver": G1_23_ArmIK, "dof": 10},
     # Add other arms here
 }
 
@@ -166,7 +166,11 @@ def setup_robot_interface(args: argparse.Namespace) -> dict[str, Any]:
     arm_spec = ARM_CONFIG[args.arm]
     arm_ik = arm_spec["ik_solver"]()
     is_sim = getattr(args, "sim", False)
-    arm_ctrl = arm_spec["controller"](motion_mode=args.motion, simulation_mode=is_sim)
+    arm_ctrl = arm_spec["controller"](
+        motion_mode=args.motion,
+        simulation_mode=is_sim,
+        network_interface=getattr(args, "network_interface", ""),
+    )
 
     # ---------- End Effector (optional) ----------
     ee_ctrl, ee_shared_mem, ee_dof = None, {}, 0

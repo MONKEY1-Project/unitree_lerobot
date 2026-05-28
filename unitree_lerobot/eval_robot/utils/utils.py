@@ -140,6 +140,7 @@ class EvalRealConfig:
 
     # Mode flags
     motion: bool = False
+    network_interface: str = ""
     headless: bool = False
     visualization: bool = False
     send_real_robot: bool = False

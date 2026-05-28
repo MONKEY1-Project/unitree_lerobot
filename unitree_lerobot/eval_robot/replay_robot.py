@@ -57,60 +57,73 @@ def replay_main(cfg: EvalRealConfig):
     dataset = LeRobotDataset(repo_id=cfg.repo_id, root=cfg.root, episodes=[cfg.episodes])
     actions = dataset.hf_dataset.select_columns("action")
 
-    # init pose
-    from_idx = dataset.meta.episodes["dataset_from_index"][0]
-    step = dataset[from_idx]
-    init_left_arm_pose = step["observation.state"][:14].cpu().numpy()
+    # Dataset layout: [right_arm(arm_dof//2), right_ee(ee_dof)]
+    # ctrl_dual_arm expects full 14-DOF; hold left arm at current position.
+    right_arm_dof = arm_dof // 2
 
-    user_input = input("Please enter the start signal (enter 's' to start the subsequent program):")
-    if user_input.lower() == "s":
-        # "The initial positions of the robot's arm and fingers take the initial positions during data recording."
-        logger_mp.info("Initializing robot to starting pose...")
-        tau = arm_ik.solve_tau(init_left_arm_pose)
-        arm_ctrl.ctrl_dual_arm(init_left_arm_pose, tau)
-        time.sleep(1)
-        for idx in range(dataset.num_frames):
-            loop_start_time = time.perf_counter()
+    # Override the controller's default np.zeros(14) target immediately so the
+    # left arm is not driven to the home pose before the user presses 's'.
+    arm_ctrl.ctrl_dual_arm(
+        np.concatenate([arm_ctrl.get_current_dual_arm_q()[:right_arm_dof], np.zeros(right_arm_dof)]),
+        np.zeros(arm_dof),
+    )
 
-            left_ee_state = right_ee_state = np.array([])
-            action_np = actions[idx]["action"].numpy()
+    try:
+        user_input = input("Please enter the start signal (enter 's' to start the subsequent program):")
+        if user_input.lower() == "s":
+            logger_mp.info("Homing right arm...")
+            current_q = arm_ctrl.get_current_dual_arm_q()
+            home_pose = np.concatenate([current_q[:right_arm_dof], np.zeros(right_arm_dof)])
+            tau = arm_ik.solve_tau(home_pose)
+            arm_ctrl.ctrl_dual_arm(home_pose, tau)
+            for _ in range(100):
+                if np.all(np.abs(arm_ctrl.get_current_dual_arm_q()[right_arm_dof:]) < 0.05):
+                    break
+                time.sleep(0.05)
+            logger_mp.info("Right arm at home.")
+            for idx in range(dataset.num_frames):
+                loop_start_time = time.perf_counter()
 
-            # exec action
-            arm_action = action_np[:arm_dof]
-            tau = arm_ik.solve_tau(arm_action)
-            arm_ctrl.ctrl_dual_arm(arm_action, tau)
-            logger_mp.info(f"arm_action {arm_action}, tau {tau}")
+                right_ee_state = np.array([])
+                action_np = actions[idx]["action"].numpy()
 
-            if cfg.ee:
-                ee_action_start_idx = arm_dof
-                left_ee_action = action_np[ee_action_start_idx : ee_action_start_idx + ee_dof]
-                right_ee_action = action_np[ee_action_start_idx + ee_dof : ee_action_start_idx + 2 * ee_dof]
-                logger_mp.info(f"EE Action: left {left_ee_action}, right {right_ee_action}")
+                # exec action — hold left arm, move right arm
+                right_arm_action = action_np[:right_arm_dof]
+                full_arm_cmd = np.concatenate([arm_ctrl.get_current_dual_arm_q()[:right_arm_dof], right_arm_action])
+                tau = arm_ik.solve_tau(full_arm_cmd)
+                arm_ctrl.ctrl_dual_arm(full_arm_cmd, tau)
+                logger_mp.info(f"right_arm_action {right_arm_action}, tau {tau}")
 
-                with ee_shared_mem["lock"]:
-                    full_state = np.array(ee_shared_mem["state"][:])
-                    left_ee_state = full_state[:ee_dof]
-                    right_ee_state = full_state[ee_dof:]
+                if cfg.ee:
+                    right_ee_action = action_np[right_arm_dof : right_arm_dof + ee_dof]
+                    logger_mp.info(f"EE Action: right {right_ee_action}")
 
-                if isinstance(ee_shared_mem["left"], SynchronizedArray):
-                    ee_shared_mem["left"][:] = to_list(left_ee_action)
-                    ee_shared_mem["right"][:] = to_list(right_ee_action)
-                elif hasattr(ee_shared_mem["left"], "value") and hasattr(ee_shared_mem["right"], "value"):
-                    ee_shared_mem["left"].value = to_scalar(left_ee_action)
-                    ee_shared_mem["right"].value = to_scalar(right_ee_action)
+                    with ee_shared_mem["lock"]:
+                        full_state = np.array(ee_shared_mem["state"][:])
+                        right_ee_state = full_state[ee_dof:]
 
-            if cfg.visualization:
-                observation, current_arm_q = process_images_and_observations(
-                    tv_img_array, wrist_img_array, tv_img_shape, wrist_img_shape, is_binocular, has_wrist_cam, arm_ctrl
-                )
-                state = np.concatenate((current_arm_q, left_ee_state, right_ee_state))
+                    if isinstance(ee_shared_mem["right"], SynchronizedArray):
+                        ee_shared_mem["right"][:] = to_list(right_ee_action)
+                    elif hasattr(ee_shared_mem["right"], "value"):
+                        ee_shared_mem["right"].value = to_scalar(right_ee_action)
 
-                visualization_data(idx, observation, state, action_np, rerun_logger)
+                if cfg.visualization:
+                    observation, current_arm_q = process_images_and_observations(
+                        tv_img_array, wrist_img_array, tv_img_shape, wrist_img_shape, is_binocular, has_wrist_cam, arm_ctrl
+                    )
+                    state = np.concatenate((current_arm_q, right_ee_state))
 
-            # Maintain frequency
-            time.sleep(max(0, (1.0 / cfg.frequency) - (time.perf_counter() - loop_start_time)))
+                    visualization_data(idx, observation, state, action_np, rerun_logger)
 
-    cleanup_resources(image_info)
+                # Maintain frequency
+                time.sleep(max(0, (1.0 / cfg.frequency) - (time.perf_counter() - loop_start_time)))
+
+    finally:
+        try:
+            arm_ctrl.ctrl_dual_arm_go_home()
+        except Exception as e:
+            logger_mp.error(f"Failed to go home: {e}")
+        cleanup_resources(image_info)
 
 
 if __name__ == "__main__":

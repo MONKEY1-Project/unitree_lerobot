@@ -1211,7 +1211,9 @@ def main():
 
     root_dir = args[0] if args else ""
 
-    player = DatasetPlayer(root_dir=root_dir, interval_ms=100)
+    dt = int(1.0 / 15.0 * 1000)  # 15 FPS
+
+    player = DatasetPlayer(root_dir=root_dir, interval_ms=dt)
     player.show()
 
     sys.exit(app.exec_())

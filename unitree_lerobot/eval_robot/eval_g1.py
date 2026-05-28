@@ -4,6 +4,9 @@ Refer to:   lerobot/lerobot/scripts/eval.py
             lerobot/robot_devices/control_utils.py
 """
 
+import logging_mp
+logging_mp.basicConfig(level=logging_mp.INFO)
+
 import time
 import torch
 import logging
@@ -45,8 +48,7 @@ from unitree_lerobot.eval_robot.utils.rerun_visualizer import RerunLogger, visua
 
 import logging_mp
 
-logging_mp.basic_config(level=logging_mp.INFO)
-logger_mp = logging_mp.get_logger(__name__)
+logger_mp = logging_mp.getLogger(__name__)
 
 
 def eval_policy(
@@ -94,7 +96,11 @@ def eval_policy(
         # Get initial pose from the first step of the dataset
         from_idx = dataset.meta.episodes["dataset_from_index"][0]
         step = dataset[from_idx]
-        init_arm_pose = step["observation.state"][:arm_dof].cpu().numpy()
+        # Dataset state is [right_arm(7), right_ee(6)] — extract only the arm joints.
+        # ctrl_dual_arm expects 14 values (both arms), so keep the left arm at its
+        # current position and only move the right arm to the recorded start pose.
+        init_right_arm_pose = step["observation.state"][:7].cpu().numpy()
+        init_arm_pose = np.concatenate([arm_ctrl.get_current_dual_arm_q()[:7], init_right_arm_pose])
 
         user_input = input("Enter 's' to initialize the robot and start the evaluation: ")
         idx = 0
@@ -114,6 +120,14 @@ def eval_policy(
                 observation, current_arm_q = process_images_and_observations(
                     tv_img_array, wrist_img_array, tv_img_shape, wrist_img_shape, is_binocular, has_wrist_cam, arm_ctrl
                 )
+                # process_images_and_observations names the head camera "cam_left_high"
+                # (left half of the binocular strip); rename it to match the training key.
+                if "observation.images.cam_left_high" in observation:
+                    observation["observation.images.cam_high"] = observation.pop("observation.images.cam_left_high")
+                # Drop keys the policy was not trained on to avoid preprocessor confusion.
+                for _key in ["observation.images.cam_right_high", "observation.images.cam_left_wrist",
+                             "observation.images.cam_right_wrist"]:
+                    observation.pop(_key, None)
                 if cfg.use_depth:
                     # TODO: replace with live depth from image client once depth
                     # streaming is implemented in ImageClient / image_server.py.
@@ -126,14 +140,15 @@ def eval_policy(
                         "Depth capture at eval time is not yet wired up. "
                         "Implement depth streaming in ImageClient and replace this block."
                     )
-                left_ee_state = right_ee_state = np.array([])
+                right_ee_state = np.array([])
                 if cfg.ee:
                     with ee_shared_mem["lock"]:
                         full_state = np.array(ee_shared_mem["state"][:])
-                        left_ee_state = full_state[:ee_dof]
-                        right_ee_state = full_state[ee_dof:]
+                        right_ee_state = full_state[ee_dof:]  # right hand is the second half
+                # Model was trained right-arm-only: state = [right_arm(7), right_ee(6)]
+                right_arm_q = current_arm_q[7:]  # G1_29: indices 7-13 are the right arm
                 state_tensor = torch.from_numpy(
-                    np.concatenate((current_arm_q, left_ee_state, right_ee_state), axis=0)
+                    np.concatenate((right_arm_q, right_ee_state), axis=0)
                 ).float()
                 observation["observation.state"] = state_tensor
                 # 2. Get Action from Policy
@@ -150,21 +165,20 @@ def eval_policy(
                 )
                 action_np = action.cpu().numpy()
                 # 3. Execute Action
-                arm_action = action_np[:arm_dof]
-                tau = arm_ik.solve_tau(arm_action)
-                arm_ctrl.ctrl_dual_arm(arm_action, tau)
+                # Policy output is [right_arm(7), right_ee(6)].
+                # ctrl_dual_arm / solve_tau need 14 values (both arms): keep the left arm
+                # at its current position and only command the right arm.
+                right_arm_action = action_np[:7]
+                full_arm_cmd = np.concatenate([arm_ctrl.get_current_dual_arm_q()[:7], right_arm_action])
+                tau = arm_ik.solve_tau(full_arm_cmd)
+                arm_ctrl.ctrl_dual_arm(full_arm_cmd, tau)
 
                 if cfg.ee:
-                    ee_action_start_idx = arm_dof
-                    left_ee_action = action_np[ee_action_start_idx : ee_action_start_idx + ee_dof]
-                    right_ee_action = action_np[ee_action_start_idx + ee_dof : ee_action_start_idx + 2 * ee_dof]
-                    # logger_mp.info(f"EE Action: left {left_ee_action}, right {right_ee_action}")
+                    right_ee_action = action_np[7 : 7 + ee_dof]
 
-                    if isinstance(ee_shared_mem["left"], SynchronizedArray):
-                        ee_shared_mem["left"][:] = to_list(left_ee_action)
+                    if isinstance(ee_shared_mem["right"], SynchronizedArray):
                         ee_shared_mem["right"][:] = to_list(right_ee_action)
-                    elif hasattr(ee_shared_mem["left"], "value") and hasattr(ee_shared_mem["right"], "value"):
-                        ee_shared_mem["left"].value = to_scalar(left_ee_action)
+                    elif hasattr(ee_shared_mem["right"], "value"):
                         ee_shared_mem["right"].value = to_scalar(right_ee_action)
 
                 if cfg.visualization:

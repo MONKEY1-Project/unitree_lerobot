@@ -4,6 +4,9 @@ Refer to:   lerobot/lerobot/scripts/eval.py
             lerobot/robot_devices/control_utils.py
 """
 
+import logging_mp
+logging_mp.basicConfig(level=logging_mp.INFO)
+
 import torch
 import tqdm
 import logging
@@ -42,8 +45,7 @@ from unitree_lerobot.eval_robot.utils.rerun_visualizer import RerunLogger, visua
 
 import logging_mp
 
-logging_mp.basic_config(level=logging_mp.INFO)
-logger_mp = logging_mp.get_logger(__name__)
+logger_mp = logging_mp.getLogger(__name__)
 
 
 def eval_policy(
@@ -81,7 +83,9 @@ def eval_policy(
         arm_ctrl, arm_ik, ee_shared_mem, arm_dof, ee_dof = (
             robot_interface[key] for key in ["arm_ctrl", "arm_ik", "ee_shared_mem", "arm_dof", "ee_dof"]
         )
-        init_arm_pose = step["observation.state"][:arm_dof].cpu().numpy()
+        # Dataset state is [right_arm(7), right_ee(6)]; ctrl_dual_arm expects 14.
+        init_right_arm_pose = step["observation.state"][:7].cpu().numpy()
+        init_arm_pose = np.concatenate([arm_ctrl.get_current_dual_arm_q()[:7], init_right_arm_pose])
 
     # ===============init robot=====================
     user_input = input("Please enter the start signal (enter 's' to start the subsequent program):")
@@ -117,23 +121,19 @@ def eval_policy(
             predicted_actions.append(action_np)
 
             if cfg.send_real_robot:
-                # Execute Action
-                arm_action = action_np[:arm_dof]
-                tau = arm_ik.solve_tau(arm_action)
-                arm_ctrl.ctrl_dual_arm(arm_action, tau)
-                # logger_mp.info(f"Arm Action: {arm_action}")
+                # Execute Action — policy output is [right_arm(7), right_ee(6)].
+                # ctrl_dual_arm needs 14 values: hold left arm at current position.
+                right_arm_action = action_np[:7]
+                full_arm_cmd = np.concatenate([arm_ctrl.get_current_dual_arm_q()[:7], right_arm_action])
+                tau = arm_ik.solve_tau(full_arm_cmd)
+                arm_ctrl.ctrl_dual_arm(full_arm_cmd, tau)
 
                 if cfg.ee:
-                    ee_action_start_idx = arm_dof
-                    left_ee_action = action_np[ee_action_start_idx : ee_action_start_idx + ee_dof]
-                    right_ee_action = action_np[ee_action_start_idx + ee_dof : ee_action_start_idx + 2 * ee_dof]
-                    # logger_mp.info(f"EE Action: left {left_ee_action}, right {right_ee_action}")
+                    right_ee_action = action_np[7 : 7 + ee_dof]
 
-                    if isinstance(ee_shared_mem["left"], SynchronizedArray):
-                        ee_shared_mem["left"][:] = to_list(left_ee_action)
+                    if isinstance(ee_shared_mem["right"], SynchronizedArray):
                         ee_shared_mem["right"][:] = to_list(right_ee_action)
-                    elif hasattr(ee_shared_mem["left"], "value") and hasattr(ee_shared_mem["right"], "value"):
-                        ee_shared_mem["left"].value = to_scalar(left_ee_action)
+                    elif hasattr(ee_shared_mem["right"], "value"):
                         ee_shared_mem["right"].value = to_scalar(right_ee_action)
 
             if cfg.visualization:

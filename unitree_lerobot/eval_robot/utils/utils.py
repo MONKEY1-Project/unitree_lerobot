@@ -27,7 +27,6 @@ def normalize_depth(depth_uint16: np.ndarray) -> np.ndarray:
 
 import logging_mp
 
-logging_mp.basicConfig(level=logging_mp.INFO)
 logger_mp = logging_mp.getLogger(__name__)
 
 

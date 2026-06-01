@@ -8,4 +8,10 @@ python unitree_lerobot/eval_robot/eval_g1.py \
         --frequency=15 \
         --arm="G1_29" \
         --ee="inspire1" \
-        --visualization=false
+        --visualization=false \
+        --motion=true \
+        --network_interface=wlp2s0 \
+        --use_depth=true
+
+# Ethernet: enxc8a362207b50
+# WIFI: wlp2s0

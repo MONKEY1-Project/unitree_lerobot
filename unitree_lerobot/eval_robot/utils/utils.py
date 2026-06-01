@@ -146,6 +146,7 @@ class EvalRealConfig:
     send_real_robot: bool = False
     use_dataset: bool = False
     use_depth: bool = False  # inject depth_cam_high into observations
+    img_server_ip: str = "192.168.123.164"
 
     rename_map: dict[str, str] = field(default_factory=dict)
 

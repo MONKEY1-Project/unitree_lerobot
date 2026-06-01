@@ -72,10 +72,15 @@ def eval_policy(
         postprocessor.reset()
 
     image_info = None
+    depth_client = None
     try:
         # --- Setup Phase ---
         image_info = setup_image_client(cfg)
         robot_interface = setup_robot_interface(cfg)
+
+        if cfg.use_depth:
+            from teleimager.image_client import ImageClient as TeleImageClient
+            depth_client = TeleImageClient(host=cfg.img_server_ip, request_bgr=False)
 
         # Unpack interfaces for convenience
         arm_ctrl, arm_ik, ee_shared_mem, arm_dof, ee_dof = (
@@ -92,23 +97,29 @@ def eval_policy(
                 "has_wrist_cam",
             ]
         )
+        right_arm_dof = arm_dof // 2
 
-        # Get initial pose from the first step of the dataset
+        # Hold left arm at current position; home right arm to zeros.
+        arm_ctrl.ctrl_dual_arm(
+            np.concatenate([arm_ctrl.get_current_dual_arm_q()[:right_arm_dof], np.zeros(right_arm_dof)]),
+            np.zeros(arm_dof),
+        )
+
+        # Get initial pose from the first step of the dataset (static — no live state here).
         from_idx = dataset.meta.episodes["dataset_from_index"][0]
         step = dataset[from_idx]
         # Dataset state is [right_arm(7), right_ee(6)] — extract only the arm joints.
-        # ctrl_dual_arm expects 14 values (both arms), so keep the left arm at its
-        # current position and only move the right arm to the recorded start pose.
-        init_right_arm_pose = step["observation.state"][:7].cpu().numpy()
-        init_arm_pose = np.concatenate([arm_ctrl.get_current_dual_arm_q()[:7], init_right_arm_pose])
+        init_right_arm_pose = step["observation.state"][:right_arm_dof].cpu().numpy()
 
         user_input = input("Enter 's' to initialize the robot and start the evaluation: ")
         idx = 0
         print(f"user_input: {user_input}")
         full_state = None
         if user_input.lower() == "s":
-            # "The initial positions of the robot's arm and fingers take the initial positions during data recording."
+            # Capture current left arm state here (not before input) to avoid stale snapshot.
+            # ctrl_dual_arm expects 14 values: keep left arm at current position, move right arm.
             logger_mp.info("Initializing robot to starting pose...")
+            init_arm_pose = np.concatenate([arm_ctrl.get_current_dual_arm_q()[:right_arm_dof], init_right_arm_pose])
             tau = robot_interface["arm_ik"].solve_tau(init_arm_pose)
             robot_interface["arm_ctrl"].ctrl_dual_arm(init_arm_pose, tau)
             time.sleep(1.0)  # Give time for the robot to move
@@ -128,25 +139,31 @@ def eval_policy(
                 for _key in ["observation.images.cam_right_high", "observation.images.cam_left_wrist",
                              "observation.images.cam_right_wrist"]:
                     observation.pop(_key, None)
-                if cfg.use_depth:
-                    # TODO: replace with live depth from image client once depth
-                    # streaming is implemented in ImageClient / image_server.py.
-                    # Expected input: (H, W) uint16 numpy array in millimetres.
-                    # raw_depth_uint16 = <get from depth shared-memory array>
-                    # observation["observation.images.depth_cam_high"] = torch.from_numpy(
-                    #     normalize_depth(raw_depth_uint16)
-                    # )
-                    raise NotImplementedError(
-                        "Depth capture at eval time is not yet wired up. "
-                        "Implement depth streaming in ImageClient and replace this block."
-                    )
+                # Depth must match the live color image spatial dims so the preprocessor
+                # can stack them before resizing. Read the shape from the color image.
+                live_h, live_w = observation["observation.images.cam_high"].shape[:2]
+                if cfg.use_depth and depth_client is not None:
+                    raw_depth = depth_client.get_head_depth_frame()
+                    if raw_depth is not None:
+                        depth_np = normalize_depth(raw_depth)  # (H_cam, W_cam, 3) uint8
+                        if depth_np.shape[:2] != (live_h, live_w):
+                            import cv2 as _cv2
+                            depth_np = _cv2.resize(depth_np, (live_w, live_h), interpolation=_cv2.INTER_LINEAR)
+                        observation["observation.images.depth_cam_high"] = torch.from_numpy(depth_np)
+                    else:
+                        observation["observation.images.depth_cam_high"] = torch.zeros(live_h, live_w, 3, dtype=torch.uint8)
+                elif "observation.images.depth_cam_high" in dataset.meta.shapes:
+                    # Policy was trained with depth; provide a black image so the
+                    # preprocessor doesn't KeyError. Performance will be degraded
+                    # without real depth but the policy will still run.
+                    observation["observation.images.depth_cam_high"] = torch.zeros(live_h, live_w, 3, dtype=torch.uint8)
                 right_ee_state = np.array([])
                 if cfg.ee:
                     with ee_shared_mem["lock"]:
                         full_state = np.array(ee_shared_mem["state"][:])
                         right_ee_state = full_state[ee_dof:]  # right hand is the second half
                 # Model was trained right-arm-only: state = [right_arm(7), right_ee(6)]
-                right_arm_q = current_arm_q[7:]  # G1_29: indices 7-13 are the right arm
+                right_arm_q = current_arm_q[right_arm_dof:]  # G1_29: indices 7-13 are the right arm
                 state_tensor = torch.from_numpy(
                     np.concatenate((right_arm_q, right_ee_state), axis=0)
                 ).float()
@@ -168,13 +185,13 @@ def eval_policy(
                 # Policy output is [right_arm(7), right_ee(6)].
                 # ctrl_dual_arm / solve_tau need 14 values (both arms): keep the left arm
                 # at its current position and only command the right arm.
-                right_arm_action = action_np[:7]
-                full_arm_cmd = np.concatenate([arm_ctrl.get_current_dual_arm_q()[:7], right_arm_action])
+                right_arm_action = action_np[:right_arm_dof]
+                full_arm_cmd = np.concatenate([arm_ctrl.get_current_dual_arm_q()[:right_arm_dof], right_arm_action])
                 tau = arm_ik.solve_tau(full_arm_cmd)
                 arm_ctrl.ctrl_dual_arm(full_arm_cmd, tau)
 
                 if cfg.ee:
-                    right_ee_action = action_np[7 : 7 + ee_dof]
+                    right_ee_action = action_np[right_arm_dof : right_arm_dof + ee_dof]
 
                     if isinstance(ee_shared_mem["right"], SynchronizedArray):
                         ee_shared_mem["right"][:] = to_list(right_ee_action)
@@ -189,6 +206,15 @@ def eval_policy(
     except Exception as e:
         logger_mp.info(f"An error occurred: {e}")
     finally:
+        try:
+            arm_ctrl.ctrl_dual_arm_go_home()
+        except Exception as e:
+            logger_mp.error(f"Failed to go home: {e}")
+        if depth_client is not None:
+            try:
+                depth_client.close()
+            except Exception as e:
+                logger_mp.error(f"Failed to close depth client: {e}")
         if image_info:
             cleanup_resources(image_info)
 

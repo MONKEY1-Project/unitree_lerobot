@@ -147,6 +147,7 @@ class G1_29_ArmController:
         self.publish_thread = threading.Thread(target=self._ctrl_motor_state)
         self.ctrl_lock = threading.Lock()
         self.publish_thread.daemon = True
+        self.q_target = self.get_current_dual_arm_q()
         self.publish_thread.start()
 
         logger_mp.info("Initialize G1_29_ArmController OK!\n")

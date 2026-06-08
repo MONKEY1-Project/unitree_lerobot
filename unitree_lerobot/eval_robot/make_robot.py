@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from multiprocessing import shared_memory, Value, Array, Lock
 from typing import Any
 import numpy as np
@@ -9,7 +11,13 @@ from unitree_lerobot.eval_robot.robot_control.robot_arm import (
     G1_29_ArmController,
     G1_23_ArmController,
 )
-from unitree_lerobot.eval_robot.robot_control.robot_arm_ik import G1_29_ArmIK, G1_23_ArmIK
+try:
+    from unitree_lerobot.eval_robot.robot_control.robot_arm_ik import G1_29_ArmIK, G1_23_ArmIK
+    _HAS_IK = True
+except ImportError:
+    G1_29_ArmIK = None  # type: ignore[assignment,misc]
+    G1_23_ArmIK = None  # type: ignore[assignment,misc]
+    _HAS_IK = False
 from unitree_lerobot.eval_robot.robot_control.robot_hand_unitree import (
     Dex3_1_Controller,
     Dex1_1_Gripper_Controller,
@@ -164,7 +172,7 @@ def setup_robot_interface(args: argparse.Namespace) -> dict[str, Any]:
     """
     # ---------- Arm ----------
     arm_spec = ARM_CONFIG[args.arm]
-    arm_ik = arm_spec["ik_solver"]()
+    arm_ik = arm_spec["ik_solver"]() if arm_spec["ik_solver"] is not None else None
     is_sim = getattr(args, "sim", False)
     arm_ctrl = arm_spec["controller"](
         motion_mode=args.motion,

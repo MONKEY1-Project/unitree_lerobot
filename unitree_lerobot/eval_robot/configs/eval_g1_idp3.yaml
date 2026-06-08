@@ -1,0 +1,24 @@
+checkpoint_path: ???  # required: absolute path to latest.ckpt
+
+robot:
+  arm: G1_29
+  ee: inspire1
+  motion: false
+  network_interface: ""
+  img_server_ip: "192.168.123.164"
+  frequency: 15.0      # Hz — outer policy call rate (chunk execution handles inner timing)
+  obs_horizon: 2       # must match n_obs_steps used at training time
+  num_points: 4096     # must match training config
+
+# ⚠ Replace with real G1 depth-camera intrinsics (must match training collection).
+# Run `rs-enumerate-devices -c` on the robot PC to get the actual values.
+
+camera:
+  fx: 607.7126
+  fy: 607.5232
+  cx: 319.4251
+  cy: 243.5345
+  z_near: 0.1   # metres — points closer than this are discarded
+  z_far: 1.0    # metres — points farther than this are discarded
+
+visualization: false
